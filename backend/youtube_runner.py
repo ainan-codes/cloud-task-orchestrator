@@ -35,6 +35,41 @@ logger = logging.getLogger("youtube_runner")
 DAILY_QUOTA_UPLOAD_LIMIT = 6  # 10,000 quota units / 1,600 per video upload = 6 videos/day
 
 
+def is_youtube_auth_or_suspension_error(err_obj_or_str: Any) -> bool:
+    """Return True if an error indicates a suspended account, revoked grant, or invalid client."""
+    s = str(err_obj_or_str or "").lower()
+    return any(
+        marker in s
+        for marker in (
+            "authenticateduseraccountsuspended",
+            "account of the authenticated user is suspended",
+            "account has been terminated",
+            "invalid_grant",
+            "token has been expired or revoked",
+            "unauthorized_client",
+            "insufficient permission",
+            "insufficientpermissions",
+        )
+    )
+
+
+def _trip_channel_circuit_breaker(channel_id: int, reason: str) -> None:
+    """Disable automated posting on a channel whose YouTube auth/account failed permanently."""
+    try:
+        with db._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE youtube_channels SET is_connected = false, updated_at = NOW() WHERE id = %s;",
+                    (channel_id,),
+                )
+                conn.commit()
+        logger.warning(
+            f"[YOUTUBE CIRCUIT BREAKER] Disconnected channel #{channel_id}: {str(reason)[:240]}"
+        )
+    except Exception as db_err:
+        logger.warning(f"Failed to trip YouTube circuit breaker for channel #{channel_id}: {db_err}")
+
+
 def _get_youtube_creds(channel: Dict[str, Any]) -> Credentials:
     """Decrypt and return valid Google OAuth credentials, refreshing if needed."""
     from snapchat_crypto import decrypt_token, encrypt_token
@@ -97,7 +132,9 @@ def _get_youtube_creds(channel: Dict[str, Any]) -> Credentials:
                     conn.commit()
             logger.info(f"Refreshed YouTube access token for {channel.get('title')}.")
         except Exception as e:
-            logger.warning(f"Error refreshing YouTube token: {e}")
+            if is_youtube_auth_or_suspension_error(e):
+                raise RuntimeError(f"YouTube OAuth refresh failed: {e}") from e
+            logger.warning(f"Transient error refreshing YouTube token: {e}")
 
     return creds
 
@@ -168,13 +205,8 @@ def execute_youtube_job(job: Dict[str, Any]) -> str:
     final_title = raw_title[:100]
 
     raw_desc = job.get("description") or ""
-    if job.get("is_short", True) and "#Shorts" not in raw_desc:
-        raw_desc = f"{raw_desc}\n\n#Shorts #MrBeast #Viral"
-
-    # Always enforce the YouTube Fan Channel Policy disclaimer
-    fan_disclaimer = "\n\n---\n⚠️ Disclaimer: Unofficial fan channel sharing curated highlights and challenge moments. Not affiliated with or endorsed by MrBeast."
-    if "Disclaimer:" not in raw_desc and "fan channel" not in raw_desc.lower():
-        raw_desc = f"{raw_desc.rstrip()}{fan_disclaimer}"
+    if job.get("is_short", True) and "#shorts" not in raw_desc.lower():
+        raw_desc = f"{raw_desc.rstrip()}\n\n#Shorts".strip()
 
     tags = job.get("tags") or []
     if isinstance(tags, str):
@@ -307,6 +339,8 @@ def post_youtube_job_now(job_id: int) -> Dict[str, Any]:
         }
     except Exception as e:
         err_msg = str(e)
+        if is_youtube_auth_or_suspension_error(err_msg):
+            _trip_channel_circuit_breaker(job["channel_id"], err_msg)
         with db._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute("UPDATE youtube_jobs SET status = 'failed', error = %s WHERE id = %s;", (err_msg, job_id))
@@ -337,6 +371,7 @@ def run_due_youtube_jobs(limit: int = 5) -> Tuple[int, int]:
                 FROM youtube_jobs j
                 JOIN youtube_channels c ON j.channel_id = c.id
                 WHERE j.status = 'pending'
+                  AND c.is_connected = true
                   AND j.scheduled_time_utc <= NOW()
                 ORDER BY j.scheduled_time_utc ASC
                 LIMIT %s;
@@ -347,11 +382,16 @@ def run_due_youtube_jobs(limit: int = 5) -> Tuple[int, int]:
         return 0, 0
 
     print(f"  [YOUTUBE] Found {len(due_jobs)} due job(s). Processing...")
+    broken_channels = set()
 
     for job in due_jobs:
         job_id = job["id"]
         cid = job["channel_id"]
         channel_title = job["channel_title"]
+
+        if cid in broken_channels:
+            print(f"  [YOUTUBE CIRCUIT PAUSE] Skipping #{job_id} for '{channel_title}' (channel paused/disconnected).")
+            continue
 
         # Check daily quota limit
         daily_count = get_daily_uploaded_count(cid)
@@ -376,6 +416,9 @@ def run_due_youtube_jobs(limit: int = 5) -> Tuple[int, int]:
         except Exception as e:
             err_msg = str(e)
             print(f"  [YOUTUBE ERROR] Failed #{job_id}: {err_msg}")
+            if is_youtube_auth_or_suspension_error(err_msg):
+                broken_channels.add(cid)
+                _trip_channel_circuit_breaker(cid, err_msg)
             with db._conn() as conn:
                 with conn.cursor() as cur:
                     cur.execute("""

@@ -976,7 +976,11 @@ export default function YouTube({ subTab: propSubTab, onSelectSubTab }) {
                           </span>
                         </td>
                         <td>
-                          <span style={{ fontSize: 11, color: "#1e6b34", fontWeight: 600 }}>● Active</span>
+                          {c.is_connected !== false ? (
+                            <span style={{ fontSize: 11, color: "#1e6b34", fontWeight: 600 }}>● Active</span>
+                          ) : (
+                            <span style={{ fontSize: 11, color: "#b45309", fontWeight: 600 }}>● Paused / Reconnect</span>
+                          )}
                         </td>
                         <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                           <button
