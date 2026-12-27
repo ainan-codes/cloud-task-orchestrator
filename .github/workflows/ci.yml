@@ -8,7 +8,7 @@ on:
 
 jobs:
   backend-tests:
-    name: Backend Tests & Linting
+    name: Backend Unit Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -27,19 +27,22 @@ jobs:
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
           pip install cryptography requests pytest httpx
 
-      - name: Run Backend Integration & Unit Tests
-        continue-on-error: true
+      - name: Run backend tests without production services
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DATABASE_URL: "postgresql://test:test@127.0.0.1:1/test"
           SUPABASE_URL: "https://test.supabase.co"
           SUPABASE_KEY: "test_service_role_key_for_ci_pipeline"
           SNAPCHAT_CLIENT_ID: "ci_test_client_id"
           SNAPCHAT_CLIENT_SECRET: "ci_test_client_secret"
           SNAPCHAT_REDIRECT_URI: "https://reels-dashboard.vercel.app/api/snapchat/oauth/callback"
-          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
-          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
         run: |
-          python -m unittest discover -s backend/tests -p "test_*.py"
+          python -m pytest -q \
+            backend/tests/test_production_observability.py \
+            backend/tests/test_credential_vault.py \
+            backend/tests/test_multi_format_and_collision.py \
+            backend/tests/test_snapchat_integration.py \
+            backend/tests/test_snapchat_scheduler.py \
+            backend/tests/test_youtube_circuit_breaker.py
 
   frontend-build:
     name: Frontend Build & Verification

@@ -315,23 +315,37 @@ def inspect_token(fb_page_id, page_token):
 # analytics: pull basic insights for a posted item
 # ----------------------------------------------------------------------
 def fetch_reel_insights(fb_creation_id, page_token):
-    """Best-effort basic metrics. Field availability varies by API version;
-    caller should tolerate missing keys."""
+    """Collect confirmed Reel plays. Missing or rejected metrics stay unavailable."""
+    if not page_token:
+        return {"error": "Missing Facebook Page access token"}
     try:
-        r = requests.get(
-            f"{GRAPH}/{fb_creation_id}",
-            params={
-                "fields": "views,likes.summary(true),comments.summary(true),shares",
-                "access_token": page_token,
-            },
-            timeout=60,
-        ).json()
-        return {
-            "views": r.get("views", 0) or 0,
-            "likes": (r.get("likes", {}) or {}).get("summary", {}).get("total_count", 0),
-            "comments": (r.get("comments", {}) or {}).get("summary", {}).get("total_count", 0),
-            "shares": (r.get("shares", {}) or {}).get("count", 0),
-            "raw": r,
-        }
-    except Exception as e:
-        return {"error": str(e)}
+        response = requests.get(
+            f"{GRAPH}/{fb_creation_id}/video_insights",
+            params={"metric": "fb_reels_total_plays", "access_token": page_token},
+            timeout=8,
+        )
+        payload = response.json()
+    except (requests.RequestException, ValueError):
+        return {"error": "Could not read Meta Insights response"}
+
+    if not isinstance(payload, dict):
+        return {"error": "Unexpected Meta Insights response"}
+    if not response.ok or "error" in payload:
+        error = payload.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        return {"error": f"Meta Insights rejected the request (HTTP {response.status_code}, code {code})"}
+
+    records = payload.get("data")
+    if not isinstance(records, list):
+        return {"error": "Unexpected Meta Insights data"}
+    for metric in records:
+        if not isinstance(metric, dict) or metric.get("name") != "fb_reels_total_plays":
+            continue
+        samples = metric.get("values")
+        if not isinstance(samples, list):
+            continue
+        for sample in reversed(samples):
+            value = sample.get("value") if isinstance(sample, dict) else None
+            if type(value) is int and value >= 0:
+                return {"views": value}
+    return {"error": "Meta did not return a Reel play count"}

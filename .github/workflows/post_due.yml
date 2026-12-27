@@ -90,9 +90,9 @@ jobs:
           RUN_TOKEN: ${{ secrets.RUN_TOKEN }}
         run: |
           set -uo pipefail
-          python -u runner.py --analytics
+          python -u runner.py --analytics-only
           rc=$?
-          echo "--- runner.py --analytics exited with code $rc ---"
+          echo "--- runner.py --analytics-only exited with code $rc ---"
           exit $rc
 
       - name: Failure summary

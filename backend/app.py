@@ -54,6 +54,7 @@ Auth: set RUN_TOKEN in the environment; /api/run requires header
 
 import datetime as dt
 import os
+import time
 import re
 import sys
 import threading
@@ -2669,26 +2670,22 @@ def _fmt_ist(ts):
 
 @app.get("/api/pages/{page_id}/analytics")
 def page_analytics(page_id: int):
-    snapshots = db.analytics_for_page(page_id)
-    if snapshots:
-        # Real analytics data available — return as-is
-        return _clean_list(snapshots)
-
-    # Fallback: return posted_ledger rows with 0-metric stubs so the
-    # analytics page immediately shows posted reels instead of being blank.
-    ledger = db.posted_ledger_for_page(page_id)
-    out = []
-    for row in ledger:
-        d = _clean(row)
-        d.setdefault("views", 0)
-        d.setdefault("likes", 0)
-        d.setdefault("comments", 0)
-        d.setdefault("shares", 0)
-        d.setdefault("reach", 0)
-        d["note"] = "Analytics will refresh soon"
-        d["posted_at_ist"] = _fmt_ist(row.get("posted_at"))
-        out.append(d)
-    return out
+    snapshots = {
+        row["fb_creation_id"]: row for row in db.analytics_for_page(page_id)
+    }
+    results = []
+    for row in db.posted_ledger_for_page(page_id):
+        item = _clean(row)
+        snapshot = snapshots.get(row["fb_creation_id"])
+        metrics = ("views", "likes", "comments", "shares", "reach")
+        # The old fetcher filled every field with zero on provider errors.
+        if snapshot and all(snapshot.get(key) == 0 for key in metrics):
+            snapshot = None
+        item.update({key: snapshot.get(key) if snapshot else None for key in metrics})
+        item["captured_at"] = _iso(snapshot["captured_at"]) if snapshot else None
+        item["posted_at_ist"] = _fmt_ist(row.get("posted_at"))
+        results.append(item)
+    return sorted(results, key=lambda item: (item["views"] is not None, item["views"] or 0), reverse=True)
 
 
 @app.api_route("/api/analytics/refresh", methods=["GET", "POST"])
@@ -2711,7 +2708,10 @@ def refresh_analytics(
             raise HTTPException(401, "Bad run token or unauthorized cron")
 
     updated = 0
+    started = time.monotonic()
     for row in db.posted_items_for_analytics():
+        if time.monotonic() - started >= 38:
+            break
         m = poster.fetch_reel_insights(row["fb_creation_id"], row["fb_access_token"])
         if "error" in m:
             continue

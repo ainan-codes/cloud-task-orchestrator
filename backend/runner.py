@@ -5,7 +5,7 @@ No web server needed. No timeout risk.
 
 Usage:
   python runner.py              # post due items
-  python runner.py --analytics  # also refresh analytics
+  python runner.py --analytics-only  # refresh analytics without dispatching
 """
 
 import sys
@@ -214,6 +214,10 @@ def run_analytics():
 if __name__ == "__main__":
     now = dt.datetime.now(dt.timezone.utc)
     print(f"Runner started at {now.isoformat()}")
+
+    if "--analytics-only" in sys.argv:
+        print(f"Analytics updated: {run_analytics()} items.")
+        sys.exit(0)
 
     fb_posted, fb_failed = run_due_posts()
     snap_posted, snap_failed = run_due_snapchat_posts()

@@ -753,9 +753,9 @@ def save_analytics(page_id, fb_creation_id, source_video_id, metrics):
                  (page_id, fb_creation_id, source_video_id, views, likes, comments, shares, reach)
                values (%s,%s,%s,%s,%s,%s,%s,%s)""",
             (page_id, fb_creation_id, source_video_id,
-             metrics.get("views", 0), metrics.get("likes", 0),
-             metrics.get("comments", 0), metrics.get("shares", 0),
-             metrics.get("reach", 0)),
+             metrics.get("views"), metrics.get("likes"),
+             metrics.get("comments"), metrics.get("shares"),
+             metrics.get("reach")),
         )
 
 
